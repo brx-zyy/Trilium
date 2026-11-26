@@ -780,6 +780,63 @@ describe("processNoteContent", () => {
         expect(sibling?.noteId).not.toBe("relTarget001");
     });
 
+    it("safe import can dispatch an inherited runOnAttributeCreation relation from an underscore note", async () => {
+        const config = (await import("../config.js")).default;
+        const scriptService = (await import("../script.js")).default;
+        const originalScriptingEnabled = config.Security.backendScriptingEnabled;
+        config.Security.backendScriptingEnabled = true;
+
+        try {
+            const { systemNote, scriptNote } = getContext().init(() => {
+                const scriptNote = noteService.createNewNote({
+                    parentNoteId: "root",
+                    title: "Safe import trigger marker",
+                    type: "code",
+                    mime: "application/javascript;env=backend",
+                    content: "/* harmless test marker */"
+                }).note;
+                const systemNote = noteService.createNewNote({
+                    parentNoteId: "root",
+                    title: "Safe import relation target",
+                    type: "text",
+                    content: "",
+                    noteId: "_safeImportSys01"
+                }).note;
+                systemNote.addRelation("runOnAttributeCreation", scriptNote.noteId);
+                return { systemNote, scriptNote };
+            });
+
+            const executeSpy = vi.spyOn(scriptService, "executeNoteNoException").mockImplementation(() => {});
+            const metaFile = {
+                formatVersion: 2,
+                appVersion: "0.0.0",
+                files: [{
+                    noteId: "safeImportTrigger1",
+                    title: "Imported note",
+                    type: "text",
+                    mime: "text/html",
+                    dataFileName: "Imported note.html",
+                    attributes: [{ type: "relation", name: "inherit", value: systemNote.noteId }],
+                    attachments: []
+                }]
+            };
+            const zipBuffer = await createZipBuffer({
+                "!!!meta.json": JSON.stringify(metaFile),
+                "Imported note.html": "<p>safe import trigger test</p>"
+            });
+
+            const { importedNote } = await testImportBuffer(zipBuffer, "safe-import-inherited-trigger",
+                { textImportedAsText: true, safeImport: true });
+
+            expect(importedNote.getRelationValue("inherit")).toBe(systemNote.noteId);
+            expect(importedNote.getRelations("runOnAttributeCreation").map((attr) => attr.value)).toContain(scriptNote.noteId);
+            expect(executeSpy).toHaveBeenCalledWith(scriptNote, expect.objectContaining({ originEntity: expect.anything() }));
+            executeSpy.mockRestore();
+        } finally {
+            config.Security.backendScriptingEnabled = originalScriptingEnabled;
+        }
+    });
+
     it("substitutes placeholder ids for blank note and attachment ids", async () => {
         // A malformed archive can carry empty ids; they're funnelled onto fixed placeholders rather
         // than being allowed to collide with a generated id.
